@@ -1,0 +1,351 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<title>MAYBE TETRIS</title>
+<meta name="claude:search" content="MAYBE TETRISは、シュレーディンガーの猫をもとにした落ち物パズルゲーム。落ちてくるピースは2つの形の重ね合わせで、置いた瞬間にどちらか一方へ確定する。必ず埋まるマスは白、半々のマスは2色の網点で描かれる。横一列をそろえて消す。文字も枠も点描の背景も同じ大きさのドットで描かれた、昔のゲーム機のような画面。黒地に白い大きなドット文字の題名から始まる。キーボードとタッチで遊べる。">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<style>
+html,body{height:100%;margin:0;background:#000;overflow:hidden;-webkit-user-select:none;user-select:none}
+#scr{position:fixed;left:0;top:0;display:block;image-rendering:pixelated;touch-action:none}
+button{position:fixed;margin:0;padding:0;border:0;background:none;cursor:pointer;touch-action:none;-webkit-tap-highlight-color:transparent}
+button:focus-visible{outline:3px solid #fff}#go:focus-visible{outline-offset:-3px}
+button[hidden]{display:none}
+</style>
+</head>
+<body>
+<main>
+ <canvas id="scr" role="img" aria-label="MAYBE TETRISの画面"></canvas>
+ <button id="go" aria-label="スタート"></button>
+ <button id="pause" aria-label="一時停止"></button>
+ <button id="snd" aria-label="音"></button>
+ <button data-k="L" aria-label="左へ"></button><button data-k="R" aria-label="右へ"></button><button data-k="D" aria-label="下へ"></button><button data-k="T" aria-label="回転"></button>
+ <button data-k="H" aria-label="HOLD"></button><button data-k="S" aria-label="落とす"></button>
+</main>
+<script>
+{
+const $=i=>document.getElementById(i),W=10,H=20;
+// レベルごとの2色。1色目が片方の形、2色目がもう片方
+const PAL=[['#3a62ff','#ff6a3c'],['#00a850','#ffb400'],['#d030c8','#30b8f8'],['#f03838','#58d030'],['#7850f8','#f880a8']];
+const N={I:[4,[[0,1],[1,1],[2,1],[3,1]]],O:[0,[[1,0],[2,0],[1,1],[2,1]]],T:[3,[[1,0],[0,1],[1,1],[2,1]]],S:[3,[[1,0],[2,0],[0,1],[1,1]]],Z:[3,[[0,0],[1,0],[1,1],[2,1]]],J:[3,[[0,0],[0,1],[1,1],[2,1]]],L:[3,[[2,0],[0,1],[1,1],[2,1]]]};
+const SH={};
+for(const t in N){let [n,c]=N[t];SH[t]=[c];for(let i=1;i<4;i++){if(n)c=c.map(([x,y])=>[n-1-y,x]);SH[t].push(c)}}
+
+let G,mode='title',sound=true,best=0,held={},ac,last=0;
+try{best=+localStorage.getItem('shuremino-best')||0;sound=localStorage.getItem('shuremino-snd')!=='0'}catch{}
+
+const bag=()=>{const a=Object.keys(N);for(let i=6;i>0;i--){const j=Math.random()*(i+1)|0;[a[i],a[j]]=[a[j],a[i]]}return a};
+function pull(){
+  if(!G.b1.length)G.b1=bag();
+  const a=G.b1.pop();
+  if(!G.b2.some(t=>t!==a))G.b2=G.b2.concat(bag());
+  let i=G.b2.length-1;while(G.b2[i]===a)i--;
+  return [a,G.b2.splice(i,1)[0]];
+}
+const fresh=()=>({g:Array.from({length:H},()=>Array(W).fill(0)),b1:[],b2:[],q:[],hold:null,used:false,score:0,lines:0,cur:null,wait:0,rows:[],fall:0});
+function start(){G=fresh();while(G.q.length<5)G.q.push(pull());held={};spawn();setMode('play');hud()}
+function spawn(pair){
+  if(!pair){pair=G.q.shift();G.q.push(pull())}
+  G.cur={a:pair[0],b:pair[1],r:0,x:3,y:0,o:-1,t:0,n:0};G.fall=0;
+  if(!ok(G.cur)){G.cur.y=-1;if(!ok(G.cur)){end();return}}
+}
+const kinds=c=>c.o<0?[c.a,c.b]:[c.o?c.b:c.a];
+const fits=(t,r,x,y)=>SH[t][r].every(([i,j])=>{const X=x+i,Y=y+j;return X>=0&&X<W&&Y<H&&(Y<0||!G.g[Y][X])});
+const ok=(c,dx=0,dy=0,r=c.r)=>kinds(c).every(t=>fits(t,r,c.x+dx,c.y+dy));
+const land=(c,t)=>{let y=c.y;while(fits(t,c.r,c.x,y+1))y++;return y};
+const level=()=>1+(G.lines/8|0);
+
+// 効果音。昔のゲーム機と同じ作り:矩形波2本・階段状の三角波・雑音、音量16段階、1/60秒ごとに変化
+// [チャンネル, 音色(矩形波の幅), 音の高さの列, 1音のコマ数, 音量, 1コマごとの減り, 始まりのコマ]
+const SE={
+  move:[['p1',.25,[330],2,5,1,0]],
+  turn:[['p1',.25,[440,660],2,6,.6,0]],
+  blue:[['p1',.5,[523,784],3,9,.6,0]],
+  red:[['p1',.5,[523,349],3,9,.6,0]],
+  land:[['tri',0,[165,110,73],2,15,0,0],['noise',0,[7000,3500],2,7,1.2,0]],
+  hold:[['p1',.125,[392,523,392],3,8,.4,0]],
+  line1:[['p2',.25,[523,659,784],4,10,.3,4]],
+  line2:[['p2',.25,[523,659,784,1047],4,10,.3,4]],
+  line3:[['p2',.25,[523,659,784,1047,1319],4,10,.25,4]],
+  line4:[['p2',.25,[523,659,784,1047,784,1047,1319,1568],4,11,.2,4],['tri',0,[131,131,196,196,262,262,262,262],4,15,0,4]],
+  end:[['p1',.5,[392,370,349,330,311,294,277,262,196],5,10,.1,0],['tri',0,[196,185,175,165,156,147,139,131,98],5,15,0,0]]
+};
+function wave([ch,duty,notes,len,vol,dec],rate){
+  const n=Math.round(notes.length*len/60*rate),out=new Float32Array(n),OS=4;let ph=0,lfsr=1;
+  for(let i=0;i<n;i++){
+    const fr=i/rate*60|0,f=notes[Math.min(notes.length-1,fr/len|0)],v=Math.max(0,Math.round(vol-dec*fr))/15;let sum=0;
+    for(let q=0;q<OS;q++){
+      ph+=f/rate/OS;
+      if(ph>=1){ph-=1;if(ch==='noise')lfsr=lfsr>>1|((lfsr^lfsr>>1)&1)<<14}
+      const st=ph*32|0;
+      sum+=ch==='noise'?(lfsr&1?1:-1):ch==='tri'?(st<16?st:31-st)/7.5-1:ph<duty?1:-1;
+    }
+    out[i]=sum/OS*v*(ch==='tri'?.16:ch==='noise'?.07:.08)*Math.min(1,(n-i)/60);
+  }
+  return out;
+}
+const bufs={},voice={};
+const hush=()=>{for(const c in voice){try{voice[c].stop()}catch{}delete voice[c]}};
+function se(name){
+  if(!sound)return;
+  try{
+    ac=ac||new AudioContext();if(ac.state==='suspended')ac.resume();
+    for(const [i,p] of SE[name].entries()){
+      const id=name+i;
+      if(!bufs[id]){const w=wave(p,ac.sampleRate);bufs[id]=ac.createBuffer(1,w.length,ac.sampleRate);bufs[id].getChannelData(0).set(w)}
+      const o=ac.createBufferSource(),t=ac.currentTime+p[6]/60;o.buffer=bufs[id];o.connect(ac.destination);
+      try{voice[p[0]]?.stop(t)}catch{}
+      voice[p[0]]=o;o.start(t);
+    }
+  }catch{}
+}
+function touched(c){if(c.t&&c.n<15){c.t=0;c.n++}}
+function move(d){const c=G.cur;if(ok(c,d)){c.x+=d;touched(c);se('move')}}
+function turn(){
+  const c=G.cur,r=(c.r+1)%4;
+  for(const [x,y] of [[0,0],[-1,0],[1,0],[0,-1],[-1,-1],[1,-1],[-2,0],[2,0],[0,-2]])
+    if(ok(c,x,y,r)){c.x+=x;c.y+=y;c.r=r;touched(c);se('turn');return}
+}
+function collapse(c){
+  c.o=Math.random()<.5?0:1;
+  se(c.o?'red':'blue');
+}
+function place(){
+  const c=G.cur;if(c.o<0)collapse(c);
+  const t=kinds(c)[0],y=land(c,t);let out=false;
+  SH[t][c.r].forEach(([i,j])=>{const Y=y+j;if(Y<0)out=true;else G.g[Y][c.x+i]=t+c.o});
+  G.cur=null;G.used=false;
+  if(out){end();return}
+  G.rows=G.g.flatMap((r,i)=>r.every(Boolean)?[i]:[]);
+  const k=G.rows.length;
+  if(k){
+    const pts=[0,100,300,500,800][k]*level();
+    G.score+=pts;G.lines+=k;
+    se('line'+k);
+  }else se('land');
+  G.wait=k?300:120;hud();
+}
+function drop(){const c=G.cur,h=Math.min(...kinds(c).map(t=>land(c,t)))-c.y;G.score+=h*2;c.y+=h;place()}
+function stash(){
+  if(G.used)return;const c=G.cur,h=G.hold;G.hold=[c.a,c.b];spawn(h);G.used=true;se('hold');hud();
+}
+function end(){G.over=true;G.cur=null;setMode('over');se('end');hud()}
+
+function act(k){
+  if(mode!=='play'||!G.cur)return;
+  ({L:()=>move(-1),R:()=>move(1),T:turn,D:()=>{},S:drop,H:stash})[k]();
+}
+function press(k){if(held[k]!==undefined)return;held[k]=0;act(k)}
+
+function step(dt){
+  const c=G.cur;
+  if(mode!=='play')return;
+  if(!c){
+    if((G.wait-=dt)<=0){
+      if(G.rows.length){G.g=G.g.filter((r,i)=>!G.rows.includes(i));while(G.g.length<H)G.g.unshift(Array(W).fill(0));G.rows=[]}
+      spawn();hud();
+    }
+    return;
+  }
+  for(const k of ['L','R'])if(held[k]!==undefined){held[k]+=dt;while(held[k]>170){held[k]-=42;move(k==='L'?-1:1)}}
+  const soft=held.D!==undefined,gap=soft?42:Math.max(55,850*.82**(level()-1));
+  if(ok(c,0,1)){
+    G.fall+=dt;
+    while(G.fall>=gap&&ok(c,0,1)){G.fall-=gap;c.y++;if(soft)G.score++}
+    if(soft)hud();
+  }else{G.fall=0;c.t+=dt;if(c.t>(soft?160:520))place()}
+}
+
+// 8×8ドットの絵。m=色 w=白 g=灰
+const SP={solid:['wmmmmmm','mwwmmmm','mwmmmmm','mmmmmmm','mmmmmmm','mmmmmmm','mmmmmmm'],dith:['m.m.m.m','.m.m.m.','m.m.m.m','.m.m.m.','m.m.m.m','.m.m.m.','m.m.m.m'],both:['wwwwwww','wwwwwwg','wwwwwwg','wwwwwwg','wwwwwwg','wwwwwwg','wgggggg'],
+ g1:['ddddddd','d.....d','d.....d','d.....d','d.....d','d.....d','ddddddd'],g2:['d..d..d','.......','.......','d.....d','.......','.......','d..d..d']};
+const memo={};
+function tile(n,col){
+  return memo[n+col]||=(()=>{const c=document.createElement('canvas'),z=c.getContext('2d');c.width=c.height=8;
+    SP[n].forEach((r,j)=>[...r].forEach((k,i)=>{if(k==='.')return;z.fillStyle={m:col,w:'#fff',g:'#9a9a9a',d:'#787878'}[k];z.fillRect(i,j,1,1)}));return c})();
+}
+// ---- 文字 ----
+// 英数字は1行1バイトの16進(8×8)、カナと記号は手描き
+const HEX={0:'384cc6c6c6643800',1:'1838181818187e00',2:'7cc60e3c78e0fe00',3:'7e0c183c06c67c00',4:'1c3c6cccfe0c0c00',5:'fcc0fc0606c67c00',6:'3c60c0fcc6c67c00',7:'fec60c1830303000',8:'78c4e4789e867c00',9:'7cc6c67e060c7800',A:'386cc6c6fec6c600',B:'fcc6c6fcc6c6fc00',C:'3c66c0c0c0663c00',D:'f8ccc6c6c6ccf800',E:'fec0c0fcc0c0fe00',H:'c6c6c6fec6c6c600',I:'7e18181818187e00',L:'6060606060607e00',M:'c6eefed6d6c6c600',N:'c6e6f6decec6c600',O:'7cc6c6c6c6c67c00',P:'fcc6c6c6fcc0c000',R:'fcc6c6cef8dcce00',S:'7cc6c07c06c67c00',U:'c6c6c6c6c6c67c00',T:'7e18181818181800',V:'c6c6c6ee7c381000',X:'c6c66c386cc6c600',Y:'6666663c18181800',Z:'fe0e1c3870e0fe00'};
+const GL={
+イ:'.....#. ....#.. ..##... ##.#... ...#... ...#... ...#...',ウ:'...#... ####### #.....# ......# .....#. ....#.. ..##...',オ:'....#.. ####### ....#.. ...##.. ..#.#.. ##..#.. ...##..',
+カ:'..#.... ####### ..#...# ..#...# .#....# .#....# #...##.',ク:'..#.... ..##### .#....# #.....# .....#. ....#.. ..##...',ゲ:'.#...#.# .####... #..#.... ...#.... ...#.... ..#..... ##......',
+ス:'######. .....#. ....#.. ...#... ..#.#.. .#...#. #.....#',ズ:'####.#.# ....#... ...#.... ..#..... .#.#.... #...#... .....#..',ソ:'#.....# .#....# ..#...# ......# .....#. ....#.. .###...',
+タ:'..#.... ..##### .#....# #.##..# ....##. ....#.. .###...',チ:'....##. .###... ...#... ####### ...#... ..#.... ##.....',テ:'.#####. ....... ####### ...#... ...#... ..#.... ##.....',
+ト:'.#..... .#..... .###... .#..##. .#..... .#..... .#.....',ド:'.#..#.#. .#...... .###.... .#..##.. .#...... .#...... .#......',ン:'##..... ..#...# ......# .....#. .....#. ...##.. ###....',
+バ:'.....#.# .#.#.... .#..#... .#...#.. #....#.. #.....#. #.....#.',ホ:'...#... ####### ...#... .#.#.#. .#.#.#. #..#..# ..##...',ポ:'...#..## #####.## ...#.... .#.#.#.. .#.#.#.. #..#..#. ..##....',
+ム:'...#... ..#.... ..#.... .#..#.. .#...#. #..#### ###...#',モ:'.#####. ..#.... ####### ..#.... ..#.... ..#...# ...###.',ル:'..#.#.. ..#.#.. ..#.#.. ..#.#.. ..#.#.# .#..##. #...#..',
+シ:'.##.... ...#... ##....# ..#...# .....#. ...##.. ###....',ー:'....... ....... ....... #######',
+'←':'...#... ..##... .###### ####### .###### ..##... ...#...','→':'...#... ...##.. ######. ####### ######. ...##.. ...#...','↑':'...#... ..###.. .#####. ####### ..###.. ..###.. ..###..','↓':'..###.. ..###.. ..###.. ####### .#####. ..###.. ...#...',
+'▶':'.#..... .###... .#####. .###### .#####. .###... .#.....','⟳':'..###.# .#...## #...### #...... #.....# .#...#. ..###..','Ⅱ':'.##.##. .##.##. .##.##. .##.##. .##.##. .##.##. .##.##.','♪':'...#... ...##.. ...#.#. ...#..# .###... ####... .##....','×':'#.....# .#...#. ..#.#.. ...#... ..#.#.. .#...#. #.....#'};
+const memo2={};
+function glyph(ch,col){
+  return memo2[ch+col]||=(()=>{const c=document.createElement('canvas'),z=c.getContext('2d');c.width=c.height=8;z.fillStyle=col;
+    const h=HEX[ch],rows=h?h.match(/../g).map(v=>parseInt(v,16).toString(2).padStart(8,'0')):(GL[ch]||'').split(' ');
+    rows.forEach((r,j)=>[...r].forEach((k,i)=>{if(k==='#'||k==='1')z.fillRect(i,j,1,1)}));return c})();
+}
+const text=(s,X,Y,col='#fff')=>[...String(s)].forEach((ch,i)=>ch!==' '&&x.drawImage(glyph(ch,col),X+i*8,Y));
+const right=(s,X,Y,col)=>text(s,X-String(s).length*8+1,Y,col);
+const mid=(s,X,Y,col)=>text(s,X-(String(s).length*8>>1),Y,col);
+
+// ---- 画面 ----
+const cv=$('scr'),x=cv.getContext('2d');
+let sw=0,sh=0,k=1,ox=0,oy=0,tall=false,wall;
+const pal=()=>PAL[(level()-1)%PAL.length];
+const put=(n,col,X,Y)=>x.drawImage(tile(n,col),X,Y);
+function box(X,Y,w,h,on){
+  x.fillStyle='#0c0c0c';x.fillRect(X+1,Y+1,w,h);
+  x.fillStyle='#a8a8a8';x.fillRect(X,Y,w,h);
+  x.fillStyle=on?'#4a4a4a':'#000';x.fillRect(X+1,Y+1,w-2,h-2);
+}
+// 両方の形に入るマスは both、片方だけのマスは a か b
+function cells(c,ya,yb){
+  const m=new Map(),add=(t,y,w)=>SH[t][c.r].forEach(([i,j])=>{const k=(c.x+i)+','+(y+j);m.set(k,m.has(k)?2:w)});
+  if(c.o!==1)add(c.a,ya,0);if(c.o!==0)add(c.b,yb,1);
+  return [...m].map(([k,w])=>[...k.split(',').map(Number),w]);
+}
+
+function mini([a,b],X,Y,w){
+  const l=cells({a,b,r:0,x:0,o:-1},0,0),q=l.map(c=>c[0]),u=Math.min(...q),v=Math.min(...l.map(c=>c[1])),P=pal();
+  const s=X+((w-(Math.max(...q)-u+1)*8+1)>>1);
+  for(const [i,j,t] of l)put(t===2?'both':'dith',t===2?'':P[t],s+(i-u)*8,Y+(j-v)*8);
+}
+function board(X,Y){
+  const P=pal(),c=G.cur;
+  box(X-2,Y-2,83,163);
+  if(mode==='pause'){mid('ポーズ',X+40,Y+58);text('▶スタート',X+20,Y+82);return}
+  const wipe=G.rows.length?Math.ceil((300-G.wait)/60):0;
+  G.g.forEach((r,j)=>r.forEach((v,i)=>{if(v&&!(G.rows.includes(j)&&Math.abs(i-4.5)<wipe))put('solid',P[+v[1]],X+i*8,Y+j*8)}));
+  if(c){
+    const vis=l=>l.filter(q=>q[1]>=0);
+    for(const [i,j,w] of vis(cells(c,land(c,c.a),land(c,c.b))))put(w===2||c.o>=0?'g1':'g2','',X+i*8,Y+j*8);
+    for(const [i,j,w] of vis(cells(c,c.y,c.y))){x.fillStyle='#000';x.fillRect(X+i*8,Y+j*8,7,7);w===2?put('both','',X+i*8,Y+j*8):put(c.o>=0?'solid':'dith',P[w],X+i*8,Y+j*8)}
+  }
+  if(mode==='over'){x.fillStyle='#000';x.fillRect(X-1,Y+56,81,44);mid('ゲームオーバー',X+40,Y+63);text('▶モウイチド',X+16,Y+83)}
+}
+const stat=(n,v,X,Y,w)=>{text(n,X+4,Y,'#a8a8a8');right(v,X+w-4,Y+9)};
+const title=(X,Y)=>{x.fillStyle='#000';x.fillRect(X-4,Y-2,103,20);text('MAYBE TETRIS',X,Y+4)};
+// 操作一覧。SPACEは幅が足りないので、キーと動作を2行に分ける
+function keysBox(X,Y,w,h){
+  box(X,Y,w,h);
+  [['←→','イドウ'],['↑','カイテン'],['↓','シタ'],['SPACE',''],['','オトス'],['C','HOLD'],['P','ポーズ'],['M','オト']].forEach(([a,b],i)=>{text(a,X+4,Y+3+i*9,'#a8a8a8');right(b,X+w-4,Y+3+i*9)});
+}
+const PAD=[['L','←',0,0,30],['R','→',32,0,30],['D','↓',64,0,30],['T','⟳',96,0,40],['H','HOLD',0,21,62],['S','オトス',64,21,72]];
+// 題字。縦26ドットの字を、四角 [x,y,幅,高さ] と斜め線 [x0,y0,x1,y1,太さ] で描く
+const LOGO={
+M:[20,[[0,0,5,26],[15,0,5,26],[0,23,7,3],[13,23,7,3]],[[2,0,7,15,5],[13,0,8,15,5]]],
+A:[20,[[4,16,12,3],[0,23,7,3],[13,23,7,3]],[[7,0,1,25,5],[8,0,14,25,5]]],
+Y:[20,[[7,12,6,14],[0,0,7,3],[13,0,7,3],[5,23,10,3]],[[1,0,7,13,5],[14,0,8,13,5]]],
+B:[19,[[2,0,5,26],[0,0,15,3],[2,11,14,3],[0,23,16,3],[13,2,5,9],[14,14,5,9]],[]],
+E:[18,[[2,0,5,26],[0,0,18,3],[2,11,11,3],[0,23,18,3],[15,3,3,3],[15,20,3,3],[11,9,2,7]],[]],
+T:[20,[[0,0,20,3],[0,3,3,4],[17,3,3,4],[7,3,6,20],[5,23,10,3]],[]],
+R:[20,[[2,0,5,26],[0,0,15,3],[2,11,14,3],[13,2,5,9],[0,23,9,3],[14,23,6,3]],[[8,13,14,25,5]]],
+I:[10,[[0,0,10,3],[2,3,6,20],[0,23,10,3]],[]],
+S:[18,[[3,0,12,3],[1,2,5,8],[15,0,3,7],[2,9,8,3],[5,11,9,3],[9,13,8,3],[13,15,5,8],[3,23,12,3],[0,19,3,7]],[]]};
+const wide=w=>[...w].reduce((n,c)=>n+LOGO[c][0]+2,-2);
+function logo(w,X,Y){
+  x.fillStyle='#fff';
+  for(const c of w){const [n,box,line]=LOGO[c];
+    for(const [a,b,p,q] of box)x.fillRect(X+a,Y+b,p,q);
+    for(const [a,b,p,q,t] of line)for(let j=b;j<=q;j++)x.fillRect(X+Math.round(a+(p-a)*(j-b)/(q-b)),Y+j,t,1);
+    X+=n+2}
+}
+function front(){
+  x.fillStyle='#000';x.fillRect(0,0,sw,sh);
+  ['MAYBE','TETRIS'].forEach((w,i)=>logo(w,(sw>>1)-(wide(w)>>1),(sh>>1)-30+i*34));
+}
+function draw(){
+  if(mode==='title'){front();return}
+  x.drawImage(wall,0,0);
+  if(tall){
+    title(ox+4,oy+2);
+    if(mode==='play'||mode==='pause'){box(ox+102,oy,17,20);text(mode==='pause'?'▶':'Ⅱ',ox+107,oy+6)}
+    box(ox+120,oy,17,20);text('♪',ox+125,oy+6,sound?'#fff':'#555');
+    board(ox+2,oy+25);
+    const X=ox+86,w=50,Y=oy+23;
+    box(X,Y,w,32);text('HOLD',X+4,Y+4,'#a8a8a8');G.hold&&mini(G.hold,X,Y+14,w);
+    box(X,Y+34,w,62);text('NEXT',X+4,Y+38,'#a8a8a8');G.q.slice(0,2).forEach((q,i)=>mini(q,X,Y+50+i*22,w));
+    box(X,Y+98,w,65);
+    text('SCORE',X+4,Y+101,'#a8a8a8');right(G.score,X+w-4,Y+110);
+    [['LV',level()],['LN',G.lines]].forEach(([n,v],i)=>{const y=Y+129+i*15;text(n,X+4,y,'#a8a8a8');right(v,X+w-4,y)});
+    for(const [a,t,X,Y,w] of PAD){box(ox+X,oy+190+Y,w,19,held[a]!==undefined);mid(t,ox+X+(w>>1),oy+190+Y+6)}
+  }else{
+    title(ox+62,oy+2);
+    const L=ox,R=ox+154,w=60,Y=oy+23;
+    board(ox+69,Y+2);
+    box(L,Y,w,34);text('HOLD',L+4,Y+4,'#a8a8a8');G.hold&&mini(G.hold,L,Y+15,w);
+    box(L,Y+38,w,45);[['LEVEL',level()],['LINES',G.lines]].forEach(([n,v],i)=>stat(n,v,L,Y+42+i*20,w));
+    keysBox(L,Y+87,w,76);
+    box(R,Y,w,45);stat('BEST',best,R,Y+4,w);stat('SCORE',G.score,R,Y+24,w);
+    box(R,Y+49,w,114);text('NEXT',R+4,Y+53,'#a8a8a8');G.q.forEach((q,i)=>mini(q,R,Y+64+i*20,w));
+  }
+}
+// 背景: 点の密度だけで濃淡をつける。上は黒、下へ行くほど点が増える
+function dots(){
+  const c=document.createElement('canvas'),z=c.getContext('2d'),B=[0,8,2,10,12,4,14,6,3,11,1,9,15,7,13,5];c.width=sw;c.height=sh;
+  z.fillStyle='#000';z.fillRect(0,0,sw,sh);z.fillStyle='#4c4c4c';
+  // 2ドットおきに置いて、1点ずつ見えるようにする
+  for(let Y=0;Y<sh;Y+=2)for(let X=(Y>>1)%2;X<sw;X+=2)if((B[(Y>>1)%4*4+(X>>1)%4]+.5)/16<.12+.88*Y/sh)z.fillRect(X,Y,1,1);
+  return c;
+}
+// 透明なボタンを、ドット絵のボタンの上にぴったり重ねる
+function lay(){
+  const set=(b,X,Y,w,h,on)=>{b.hidden=!on;Object.assign(b.style,{left:(ox+X)*k+'px',top:(oy+Y)*k+'px',width:w*k+'px',height:h*k+'px'})};
+  const pad=document.querySelectorAll('[data-k]');
+  for(const b of pad){const p=PAD.find(p=>p[0]===b.dataset.k);set(b,p[2],190+p[3],p[4],19,tall)}
+  set($('pause'),102,0,17,20,tall&&(mode==='play'||mode==='pause'));set($('snd'),120,0,17,20,tall);
+  if(mode==='title'){for(const b of document.querySelectorAll('button'))b.hidden=true;$('go').hidden=false;Object.assign($('go').style,{left:0,top:0,width:'100%',height:'100%'});return}
+  const y=mode==='pause'?82:83;
+  set($('go'),tall?6:73,25+y-7,72,22,mode!=='play');
+}
+function fit(){
+  const vw=innerWidth,vh=innerHeight,d=devicePixelRatio||1;
+  tall=matchMedia('(pointer:coarse)').matches||vw<560;
+  const w=tall?138:215,h=tall?231:187;
+  // 1ドットを必ず実画素の整数倍にする
+  k=Math.max(1,Math.floor(Math.min(vw/(w+1),vh/(h+1))*d))/d;
+  sw=Math.ceil(vw/k);sh=Math.ceil(vh/k);cv.width=sw;cv.height=sh;cv.style.width=sw*k+'px';cv.style.height=sh*k+'px';
+  ox=(sw-w)>>1;oy=tall?Math.max(0,Math.min(sh-h>>1,12)):(sh-h)>>1;
+  wall=dots();lay();if(G)draw();
+}
+function hud(){if(G.score>best&&mode!=='title'){best=G.score;try{localStorage.setItem('shuremino-best',best)}catch{}}}
+function setMode(m){
+  mode=m;held={};$('go').setAttribute('aria-label',m==='over'?'もう一度':m==='pause'?'再開':'スタート');$('pause').setAttribute('aria-label',m==='pause'?'再開':'一時停止');lay();
+}
+const toggle=()=>mode==='play'?setMode('pause'):mode==='pause'&&setMode('play');
+const go=()=>{mode==='pause'?setMode('play'):start();$('go').blur()};
+$('go').onclick=go;$('pause').onclick=e=>{toggle();e.target.blur()};
+$('snd').setAttribute('aria-pressed',sound);
+$('snd').onclick=e=>{sound=!sound;if(!sound)hush();$('snd').setAttribute('aria-pressed',sound);e.target.blur();try{localStorage.setItem('shuremino-snd',sound?1:0)}catch{}};
+for(const b of document.querySelectorAll('[data-k]')){
+  const k=b.dataset.k,up=()=>delete held[k];
+  b.onpointerdown=e=>{e.preventDefault();try{b.setPointerCapture(e.pointerId)}catch{}press(k)};
+  b.onpointerup=b.onpointercancel=b.onlostpointercapture=up;
+  b.onclick=e=>{if(e.detail===0)act(k)};b.oncontextmenu=e=>e.preventDefault();
+}
+const keys={ArrowLeft:'L',ArrowRight:'R',ArrowUp:'T',KeyX:'T',ArrowDown:'D',Space:'S',KeyC:'H'};
+addEventListener('keydown',e=>{
+  if(e.ctrlKey||e.metaKey||e.altKey)return;
+  if(e.code==='KeyP'||e.code==='Escape'){if(!e.repeat)toggle();return}
+  if(e.code==='KeyM'){if(!e.repeat)$('snd').click();return}
+  if((e.code==='Enter'||mode==='title'&&(e.code==='Space'||e.code==='KeyZ'))&&!e.repeat&&mode!=='play'&&e.target.tagName!=='BUTTON'){e.preventDefault();go();return}
+  const k=keys[e.code];if(!k)return;
+  if(mode==='play'){e.preventDefault();if(!e.repeat)press(k)}
+});
+addEventListener('keyup',e=>{const k=keys[e.code];if(k){delete held[k];if(mode==='play'&&e.code==='Space')e.preventDefault()}});
+addEventListener('blur',()=>{if(mode==='play')setMode('pause')});
+document.addEventListener('visibilitychange',()=>{if(document.hidden&&mode==='play')setMode('pause')});
+
+function boot(s){
+  if(s&&s.G){G=s.G;fit();setMode(G.over?'over':'pause')}
+  else{G=fresh();G.q=[['T','S'],['I','L'],['O','Z'],['J','T'],['S','I']];fit()}
+  addEventListener('resize',fit);
+  requestAnimationFrame(function loop(t){const dt=Math.min(50,t-last);last=t;if(mode!=='pause')step(dt);draw();requestAnimationFrame(loop)});
+}
+const hot=window.claude?.hot;
+hot?.snapshot?.(()=>mode==='title'?{}:{G});
+hot?.ready?hot.ready(boot):boot(hot?.data);
+}
+</script>
+</body>
+</html>
